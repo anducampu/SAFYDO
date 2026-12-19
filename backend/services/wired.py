@@ -1,0 +1,303 @@
+"""Which wired sound cards play, and through which ALSA device (docs/usb-audio.md).
+
+Two kinds: the Codec Zero (codec_zero.line_out / codec_zero.speaker) and a USB
+sound card (usb_audio.enabled). The rules live here once, for the backend and for
+the shell (mpv_daemon.sh and bt_power.sh run `python3 -m backend.services.wired
+sinks`), so the two never pick different outputs. Standard library only, because
+the shell runs it on its own before mpv starts.
+
+mpv keeps one audio output in every case:
+
+  Bluetooth speaker + wired cards -> safydo_multi: the speaker, and a copy that
+                                     scripts/codec_tap.py plays to every card
+  one wired card                  -> that card, straight (its own rate and format)
+  several wired cards, or one     -> safydo_wired: the snd-aloop loopback card
+  and the FM transmitter             keeps the time and codec_tap.py plays the
+                                     copy to every card, all in step
+
+codec_tap.py reads the cards from SINKS_FILE and follows changes while it runs.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Callable
+
+ASOUND = Path("/proc/asound")
+RUN = Path("/run/audio-player")
+SINKS_FILE = RUN / "tap_sinks"
+FMTX_MARK = RUN / "fmtx_on"
+TXENGINE = Path("/usr/local/bin/txengine")
+# The FM transmitter as one more card for codec_tap.py: its own tap in front of
+# the loopback card (config/alsa/50-safydo-fmtx.conf).
+FMTX_SINK = "plug:safydo_fmtx_alone"
+WIRED_DEVICE = "alsa/safydo_wired"
+# Sample formats a USB card may be set to; the rest (DSD, 8 bit) is left alone.
+FORMAT_BITS = {"S16_LE": 16, "S24_3LE": 24, "S24_LE": 24, "S32_LE": 32}
+# USB mixers: the slider's floor, whatever the card can do; controls that are not outputs.
+MIN_DB = -60.0
+NOT_OUTPUTS = re.compile(r"mic|side ?tone|line in|capture|input|monitor", re.I)
+_MIXERS: dict[tuple[int, str], bool] = {}
+RATES = (8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000)
+
+
+def flag(value: Any) -> bool:
+    return str(value).strip().lower() in ("true", "1", "yes", "on")
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def codec_card() -> str | None:
+    """The Codec Zero's ALSA card id (IQaudIOCODEC on both the IQaudIO and the
+    Raspberry Pi board, but found by its codec, not by name)."""
+    for info in sorted(ASOUND.glob("card*/pcm0p/info")):
+        if "da7213" in _read(info):
+            return _read(info.parent.parent / "id") or None
+    return None
+
+
+def usb_cards() -> list[dict]:
+    """USB sound cards that can play: ALSA id, playback device, USB id, name.
+    Only snd-usb-audio writes a usbid file, and a microphone has no pcm*p."""
+    out = []
+    for path in sorted(ASOUND.glob("card*/usbid")):
+        card = path.parent
+        usbid, ident = _read(path).lower(), _read(card / "id")
+        devs = sorted(int(m.group(1)) for p in card.glob("pcm*p") if (m := re.fullmatch(r"pcm(\d+)p", p.name)))
+        if not devs or not re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{4}", usbid) or not re.fullmatch(r"[\w-]+", ident):
+            continue
+        stream = _read(card / "stream0")
+        name = stream.splitlines()[0].split(" at usb-")[0].strip() if stream else ident
+        out.append({"id": ident, "index": card.name[4:], "dev": devs[0], "usbid": usbid, "name": name, "stream": stream})
+    return out
+
+
+def usb_formats(stream: str) -> list[dict]:
+    """The stereo formats a card plays, from its stream file: ALSA format, bits
+    and rates, lowest first."""
+    found: dict[str, set[int]] = {}
+    for block in stream.split("Capture:")[0].split("Altset ")[1:]:
+        fmt = re.search(r"Format: (\S+)", block)
+        channels = re.search(r"Channels: (\d+)", block)
+        rates = re.search(r"Rates: (.+)", block)
+        if not fmt or fmt.group(1) not in FORMAT_BITS or not rates or not channels or channels.group(1) != "2":
+            continue
+        numbers = [int(n) for n in re.findall(r"\d+", rates.group(1))]
+        if "continuous" in rates.group(1) and len(numbers) >= 2:
+            numbers = [r for r in RATES if numbers[0] <= r <= numbers[1]]
+        found.setdefault(fmt.group(1), set()).update(numbers)
+    return sorted(
+        ({"format": f, "bits": FORMAT_BITS[f], "rates": sorted(r)} for f, r in found.items()), key=lambda x: x["bits"]
+    )
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def usb_choice(card: dict, rate: Any, bits: Any) -> tuple[int, str]:
+    """(rate, ALSA format) to set the card to; 0 and "" = automatic. A choice the
+    card does not have (another card was picked since) counts as automatic. A
+    rate without a bit depth takes the deepest format that has that rate."""
+    rate, bits = _int(rate), _int(bits)
+    formats = usb_formats(card["stream"])
+    if bits and not any(f["bits"] == bits for f in formats):
+        bits = 0
+    usable = [f for f in formats if (not bits or f["bits"] == bits)]
+    if rate:
+        with_rate = [f for f in usable if rate in f["rates"]]
+        if with_rate:
+            return rate, with_rate[-1]["format"]
+    return 0, usable[-1]["format"] if bits else ""
+
+
+def pick_usb(cards: list[dict], device: Any) -> dict | None:
+    """The chosen card, or the first one while none is chosen. A chosen card that
+    is unplugged is not replaced by another: that one may be headphones."""
+    device = str(device or "").strip().lower()
+    return next((c for c in cards if not device or c["usbid"] == device), None)
+
+
+def parse_mixer(text: str) -> dict | None:
+    """The playback volume in `amixer contents`: its simple name, channels and dB
+    range. None when the card has none, or one without a dB scale."""
+    best = None
+    for block in re.split(r"(?m)^(?=numid=)", text):
+        name = re.search(r"iface=MIXER,name='(.+) Playback Volume'", block)
+        if not name or NOT_OUTPUTS.search(name.group(1)):
+            continue
+        head = re.search(r"type=INTEGER,access=\S*w\S*,values=(\d+),min=(-?\d+),max=(-?\d+)", block)
+        if not head:
+            continue
+        values, lo, hi = (int(g) for g in head.groups())
+        span = re.search(r"dBminmax(?:mute)?-min=(-?[\d.]+)dB,max=(-?[\d.]+)dB", block)
+        scale = re.search(r"dBscale-min=(-?[\d.]+)dB,step=([\d.]+)dB", block)
+        if span:
+            db_lo, db_hi = float(span.group(1)), float(span.group(2))
+        elif scale:
+            db_lo = float(scale.group(1))
+            db_hi = db_lo + float(scale.group(2)) * (hi - lo)
+        else:
+            continue
+        if db_hi <= db_lo:
+            continue
+        index = re.search(r"name='.+',index=(\d+)", block)
+        found = {
+            "control": name.group(1),
+            "index": int(index.group(1)) if index else 0,
+            "stereo": values == 2,
+            "min": max(MIN_DB, round(db_lo, 1)),
+            "floor": round(db_lo, 1),  # the card's own bottom (the main volume may use it)
+            "max": round(db_hi, 1),
+        }
+        if best is None or (found["stereo"] and not best["stereo"]):
+            best = found
+    return best
+
+
+def usb_has_mixer(card: dict) -> bool:
+    """The card has a playback volume with a dB scale. Asked once per card (the
+    route is checked every second); a card amixer cannot read counts as having
+    one, so it keeps the plain route it had before."""
+    key = (card["index"], card["usbid"])
+    if key not in _MIXERS:
+        try:
+            proc = subprocess.run(
+                ["amixer", "-c", card["id"], "contents"],
+                capture_output=True, text=True, errors="replace", timeout=10, check=False,
+            )
+            _MIXERS[key] = proc.returncode != 0 or parse_mixer(proc.stdout) is not None
+        except (OSError, subprocess.SubprocessError):
+            return True
+    return _MIXERS[key]
+
+
+def usb_card(cfg_get: Callable) -> dict | None:
+    """The USB card to play to: switched on and plugged in."""
+    if not flag(cfg_get("usb_audio.enabled")):
+        return None
+    return pick_usb(usb_cards(), cfg_get("usb_audio.device"))
+
+
+def sinks(cfg_get: Callable) -> list[str]:
+    """ALSA names of the wired cards that play now."""
+    out = []
+    usb = usb_card(cfg_get)
+    if usb:
+        # The bit depth goes for every route; the rate only where the card plays
+        # alone (wired_device): a copy made for several outputs has one rate.
+        fmt = usb_choice(usb, 0, cfg_get("usb_audio.bits"))[1]
+        where = f"CARD={usb['id']},DEV={usb['dev']}"
+        if FMTX_MARK.exists() and not usb_has_mixer(usb):
+            # The transmitter on: mpv stays at 100 % and the main volume needs a
+            # place on this card. No mixer of its own: a softvol stage
+            # (main_volume.py). The FM sink must stay last (write_sinks).
+            out.append(f"safydo_usbvol:{where},FORMAT={fmt or 'unchanged'}")
+        else:
+            out.append(f"safydo_usbfmt:{where},FORMAT={fmt}" if fmt else f"plughw:{where}")
+    if flag(cfg_get("codec_zero.line_out")) or flag(cfg_get("codec_zero.speaker")):
+        codec = codec_card()
+        if codec:
+            out.append(f"plughw:CARD={codec},DEV=0")
+    return out
+
+
+def active(cfg_get: Callable) -> bool:
+    return bool(sinks(cfg_get))
+
+
+def fmtx_on() -> bool:
+    return FMTX_MARK.exists() and TXENGINE.is_file()
+
+
+def loopback_ready() -> bool:
+    if (ASOUND / "Loopback").exists():
+        return True
+    try:
+        subprocess.run(["/usr/sbin/modprobe", "snd-aloop"], capture_output=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return (ASOUND / "Loopback").exists()
+
+
+def wired_device(names: list[str], cfg_get: Callable) -> str:
+    """mpv's device for the wired cards without a Bluetooth speaker."""
+    if (len(names) > 1 or fmtx_on()) and loopback_ready():
+        return WIRED_DEVICE
+    usb = usb_card(cfg_get)
+    if usb:
+        rate, fmt = usb_choice(usb, cfg_get("usb_audio.rate"), cfg_get("usb_audio.bits"))
+        if rate:
+            return f"alsa/safydo_usb:CARD={usb['id']},DEV={usb['dev']},RATE={rate},FORMAT={fmt}"
+    return f"alsa/{names[0]}"
+
+
+def is_wired(device: str) -> bool:
+    """mpv's device is wired cards only."""
+    return device == WIRED_DEVICE or device.startswith(("alsa/plughw:CARD=", "alsa/safydo_usb"))
+
+
+def forced_rate(device: str) -> int:
+    """The rate mpv itself converts to for this device (0: none). Its resampler
+    does that, not ALSA's, which only interpolates linearly."""
+    m = re.search(r",RATE=(\d+)", device)
+    return int(m.group(1)) if m else 0
+
+
+def write_sinks(names: list[str]) -> None:
+    """For codec_tap.py; the transmitter too while it is on."""
+    lines = names + ([FMTX_SINK] if names and fmtx_on() else [])
+    text = "".join(f"{n}\n" for n in lines)
+    try:
+        if SINKS_FILE.read_text() == text:
+            return
+    except OSError:
+        pass
+    RUN.mkdir(parents=True, exist_ok=True)
+    tmp = SINKS_FILE.with_suffix(".tmp")
+    tmp.write_text(text)
+    tmp.replace(SINKS_FILE)
+
+
+def _cli(argv: list[str]) -> int:
+    """sinks: print the wired cards, exit 1 without any.
+    prepare: the same, writes SINKS_FILE, and prints mpv's wired device."""
+    if argv not in (["sinks"], ["prepare"]):
+        print("usage: python3 -m backend.services.wired sinks|prepare", file=sys.stderr)
+        return 2
+    # The yaml helper directly, not backend.config, which imports the player stack.
+    import importlib.util  # noqa: PLC0415
+
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location("yaml_edit", root / "scripts" / "_yaml_edit.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    tree = mod.load(root / "config" / "player.yaml")
+
+    def cfg_get(key: str) -> Any:
+        return mod.get_key(tree, key)
+
+    names = sinks(cfg_get)
+    if not names:
+        return 1
+    if argv == ["sinks"]:
+        print("\n".join(names))
+    else:
+        write_sinks(names)
+        print(wired_device(names, cfg_get))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_cli(sys.argv[1:]))

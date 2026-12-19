@@ -1,0 +1,12 @@
+[Unit]
+Description=SAFYDO soak monitor (one line a minute of BT/audio/memory health, survives reboots)
+After=bluetooth.service audio-player-mpv.service
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/rpi-audio-player/scripts/soak_monitor.py run
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
