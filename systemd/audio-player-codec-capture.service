@@ -1,0 +1,15 @@
+[Unit]
+Description=Codec Zero capture (line in / mic) into the FIFO mpv plays
+After=sound.target
+
+[Service]
+Type=simple
+RuntimeDirectory=audio-player
+RuntimeDirectoryPreserve=yes
+# The FIFO exists before the unit counts as started: made in ExecStart, mpv
+# (loaded right after `systemctl start` returns) could find no file and go idle.
+ExecStartPre=/bin/sh -c '[ -p /run/audio-player/codec.fifo ] || { rm -f /run/audio-player/codec.fifo; mkfifo -m 600 /run/audio-player/codec.fifo; }'
+ExecStart=/opt/rpi-audio-player/scripts/codec_capture.sh
+Restart=no
+# arecord exits 1 when stopped, which is how every session ends.
+SuccessExitStatus=1

@@ -1,0 +1,21 @@
+[Unit]
+Description=Now playing on an HDMI screen
+After=audio-player-backend.service
+# Started and stopped by the backend (backend/services/hdmi.py), never enabled.
+
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=video
+# The firmware's console: no cursor, no blanking of its own, screen on.
+ExecStartPre=+/bin/sh -c 'printf "\\033[9;0]\\033[14;0]\\033[?25l\\033[2J" > /dev/tty1; echo 0 > /sys/class/graphics/fb0/blank'
+ExecStart=/usr/bin/python3 /opt/rpi-audio-player/scripts/hdmi_screen.py
+Restart=on-failure
+RestartSec=5
+Nice=10
+MemoryMax=96M
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+IPAddressDeny=any
+IPAddressAllow=localhost

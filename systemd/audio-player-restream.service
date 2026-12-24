@@ -1,0 +1,16 @@
+[Unit]
+Description=Sends what plays to an Icecast server or to players on the network
+After=network-online.target
+# Started and stopped by the backend (backend/services/restream.py), never enabled.
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/rpi-audio-player
+ExecStart=/usr/bin/python3 -m backend.services.restream_engine
+Restart=always
+RestartSec=3
+# ffmpeg's network of its own (guard_proxy.py) and the tuner's shared capture need root.
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+MemoryMax=160M

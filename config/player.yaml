@@ -1,0 +1,252 @@
+# SAFYDO — runtime configuration
+hostname: safydo
+mdns_name: safydo.local
+
+audio:
+  sink: auto          # auto-detect BT A2DP sink; override with ALSA device name
+  mpv_socket: /run/audio-player/mpv.sock
+  viz_fifo: /run/audio-player/viz.pcm
+  volume: 80
+  volume_follow_hardware: false   # sync slider with BT speaker HW volume buttons
+  speaker_volume_mac: ""   # set by the player: the speaker that has taken over the volume
+  eq_enabled: false
+  resume_on_boot: true   # replay last stream/USB track after reboot
+  rewind_minutes: 10   # live-stream rewind window held in RAM (mpv back buffer, capped at 96 MB)
+  output_buffer: 0.5   # s of ALSA/bluealsa output buffer (0.2-2); below 0.5 bluealsa underruns
+
+# Optional panels (Settings -> General -> Modules). Neither runs anything while
+# idle; links: false also stops the weekly yt-dlp upgrade timer.
+modules:
+  links: true
+  files: true
+  recordings: true
+
+# Page layout (Settings -> General -> Panel order). The source panels from the
+# top: radio (FM), stations, links (Web links), files. Missing names keep their
+# default place after the ones listed.
+ui:
+  panel_order: radio,stations,links,files
+
+# Optional web login (Settings -> System; scripts/web_auth.sh). nginx asks for
+# a username and password before the UI, API or status stream. The password is
+# kept only as a SHA-512 hash in /etc/nginx/safydo-auth.htpasswd; turning it on
+# without one sets "safydo". Locked out? sudo scripts/web_auth.sh disable
+auth:
+  enabled: false
+  username: safydo
+  default_password: false
+
+# Optional HTTPS (Settings -> System; scripts/web_tls.sh, docs/https.md), with
+# a certificate authority of the box's own.
+https:
+  enabled: false
+
+# Recording (Settings -> Recording; backend/services/recorder.py).
+recording:
+  format: mp3          # mp3 | opus | flac | original (as broadcast, no re-encode, .mka)
+  mp3_bitrate: 192     # 128 160 192 256 320
+  opus_bitrate: 128    # 64 96 128 160 192 256
+  flac_level: 5        # 0 (fast) .. 8 (smallest)
+  location: auto       # auto = USB drive while one is plugged in, else the main drive | sd = always the main drive
+  usb_folder: "SAFYDO Recordings"  # where on the USB drive
+  max_minutes: 240     # stop by itself after this; 0 = no limit
+
+# Online-stream tuning (Settings -> Streams; backend/services/stream_settings.py).
+stream:
+  retries: 0               # reconnect attempts, 0 = unlimited (ffmpeg 7+; ignored on Bookworm's 5.1)
+  reconnect_delay_max: 10  # s, longest back-off between reconnects
+  cache_secs: 60           # s of read-ahead; caps RAM on long web links (mpv default is unlimited)
+  rebuffer_secs: 1.0       # s to refill after a stall before playing again
+  prebuffer_on_start: false  # also wait rebuffer_secs before the first sound
+  timeout_secs: 30         # connect/read timeout
+  user_agent: ""           # empty = mpv's default
+
+bluetooth:
+  enabled: true      # off = adapter powered off + radio rfkill-blocked, live (scripts/bt_power.sh)
+  adapter: onboard   # onboard | dongle: a USB Bluetooth adapter instead (docs/bluetooth-dongle.md)
+  auto_reconnect: true
+  autoconnect_strategy: strongest   # strongest (RSSI-ranked known devices) | primary (only primary_mac)
+  codec_prime_on_connect: true   # brief A2DP stream on connect → negotiate best codec
+  primary_mac: ""   # set automatically when you pair a speaker from the web UI
+  # The controller can stop answering the host mid-stream (kernel logs
+  # 'command tx timeout') while BlueZ and bluealsa still report everything
+  # healthy. audio-player-bt-watchdog.timer spots that and rebinds the driver,
+  # which recovers it in ~16s on boards whose BT_ON is a real SoC GPIO.
+  # Where it is not (Pi 3 A+: the line is on the VideoCore expander), the rebind
+  # cannot power-cycle the chip and a reboot is the only recovery. This says
+  # whether the box may take that reboot on its own judgement, capped at 3 per
+  # 24h. Off by default everywhere — rebooting a machine that is playing music
+  # is the owner's call. The switch is in the web UI: Settings → Bluetooth.
+  wedge_reboot: false
+
+leds:
+  enabled: false     # Blinkt! 8x APA102 LEDs as a physical stereo VU meter (GPIO 23/24)
+  brightness: 0.5    # 0.01 - 1.0
+  # A strip can't be detected, so this says whether one is there. auto: yes unless a
+  # DABBoard answered on the header at start (GPIO 23 is the tuner's reset line).
+  fitted: auto
+
+ledmatrix:
+  # Pimoroni 5x5 RGB Matrix breakout (IS31FL3731, I2C 0x74) as a VU meter.
+  # Switched on from Settings -> Hardware, only when it answered on the header
+  # and no tuner/HAT is fitted (docs/rgb-matrix.md, docs/gpio-rules.md).
+  enabled: false
+  layout: bars       # bars | bands | history | pulse
+  rotation: 0        # 0 | 90 | 180 | 270, clockwise, for a matrix mounted turned
+  brightness: 0.4    # 0.02 - 1.0; the draw is capped in software either way
+
+inky:
+  # Pimoroni Inky pHAT e-paper, black/white/red (212x104 or 250x122). Switched on
+  # from Settings -> Hardware (docs/inky-phat.md).
+  enabled: false
+  layout: day        # day | night
+  rotation: 0        # 0 | 180
+  refresh_min: 3     # files of a folder/playlist: at most one refresh every N minutes: 3 | 5 | 10 | 30
+
+lcdplate:
+  # 16x2 LCD plate with five buttons and an RGB LED (MCP23017, I2C 0x20). Switched
+  # on from Settings -> Hardware (docs/lcd-plate.md).
+  enabled: false
+  plate: led               # led (Chinese plate, separate LED) | rgb (Adafruit, colour backlight)
+  backlight: 30s           # always | 10s | 30s | 60s (after the last key) | never
+  led: status              # status | level | dark
+  stations: all            # what Left / Right step through: all | favorites
+  select_single: play_pause
+  select_double: info
+  select_long: sleep       # none play_pause stop mute info favorite next_favorite sleep bluetooth shutdown
+
+radio:
+  enabled: false     # DABBoard FM tuner. Shares GPIO 23 with the Blinkt, so never both
+  resume_on_boot: false   # start the tuner by itself after a boot (see docs/radio.md)
+  last_frequency_khz: 0
+  rds_region: E      # E = RDS (Europe), U = RBDS (North America)
+  licence_accepted_at: ""   # when the vendor licence was accepted in the setup dialog
+
+fmtx:
+  # FM transmitter on GPIO 4 (txengine; docs/fm-tx.md). Switched on from Settings ->
+  # Hardware, only when nothing is fitted on the header. Transmitting without a
+  # licence is illegal in most countries: keep it to a filtered output into a
+  # dummy load or a cable, at the lowest power.
+  on_boot: false         # go back on the air after a reboot (off: a reboot always stops it)
+  frequency_mhz: 87.6    # 87.5-108.0, pick a channel no station uses where you are
+  power: 0               # GPIO drive strength 0-7 (2-16 mA); 0 = the least
+  ppm: auto              # crystal correction: auto (against NTP time), off, or -200..200
+  deviation: 75000       # Hz; 75000 (Europe/US broadcast) or 50000
+  preemph: eu            # eu (50 us), us (75 us), off
+  stereo: auto           # auto, stereo, mono
+  pilot: 6750            # stereo pilot deviation, Hz
+  rds: true
+  rds_level: 2000        # Hz, 1000-7500 (EN 50067 recommends 2000)
+  ps: SAFYDO             # station name, 8 characters
+  pi: "5AF0"             # programme identification, 4 hex digits
+  pty: 0                 # programme type 0-31 (0 = none)
+  rt_mode: now_playing   # RadioText: now_playing, fixed (text below) or off
+  rt: ""
+  gain_db: 0             # programme gain, -24..12
+  volume: 100            # FM input volume 0-100 % (on top of gain_db); the main volume never reaches FM
+  limiter: true          # look-ahead peak limiter (off: hard clipping)
+  cutoff: 15000          # audio low-pass, Hz (5000-15000)
+  notice_accepted_at: "" # when the legal notice was accepted in Settings
+
+codec_zero:
+  # Raspberry Pi Codec Zero (docs/codec-zero.md). Everything off until switched on
+  # in Settings -> Hardware. With line_out or speaker on, mpv plays to the Codec
+  # Zero instead of the Bluetooth speaker.
+  line_out: false        # AUX OUT jack (stereo)
+  speaker: false         # onboard mono amplifier, 1.2 W into a passive speaker
+  line_in: false         # AUX IN jack as a source
+  mic: false             # onboard microphone as a source
+  line_out_db: -8        # -57..6
+  speaker_db: 0          # -48..15
+  line_in_db: -3         # -52.5..12, 1.5 dB steps
+  mic_db: 24             # -6..36, 6 dB steps
+  line_out_pan: 0        # -100 (left) .. 100 (right), on the codec's own L/R gains
+  speaker_channel: mix   # mix (L+R), left or right: what the speaker plays alone
+  speaker_channel_line_out: right  # same, with the line out on: mix or left make the line out mono
+  leds: true             # green LED (GPIO 23) = line out on, red (GPIO 24) = speaker on; brightness by volume
+
+usb_audio:
+  # USB sound card as an output (docs/usb-audio.md), switched on in Settings ->
+  # Hardware. Plays alone, or with the Bluetooth speaker and the Codec Zero.
+  enabled: false
+  device: ""             # USB id (vendor:product) of the chosen card; empty = the first one found
+  level_db: 0            # on the card's own mixer, where it has one
+  pan: 0                 # -100 (left) .. 100 (right)
+  rate: 0                # Hz the card runs at while it plays alone; 0 = the stream's own rate
+  bits: 0                # 16, 24 or 32; 0 = the deepest the card has
+
+hdmi:
+  # HDMI screen (docs/hdmi.md), switched on in Settings -> Hardware.
+  picture: false         # "now playing" on the screen
+  sound: false           # sound through the screen's speakers
+  resolution: auto       # auto = the screen's own, up to 1080p; or 1080p, 720p
+  level_db: 0            # -60 .. 0
+
+outputs:
+  # Sound Processing panel (docs/codec-zero.md). With a Bluetooth speaker
+  # connected and a wired output on, both play (together: true), the wired
+  # one late by wired_delay_ms so the two stay in step.
+  together: true
+  wired_delay_ms: 0      # 0..2000; 0 = as soon as the relay can (~170 ms after the copy arrives)
+  hdmi_delay_ms: 0       # the same for an HDMI screen, which adds a delay of its own
+  bt_delay_ms: 0         # 0..500: the speaker held back, when it is faster than the wired side
+  bt_pan: 0              # -100 (left) .. 100 (right), bluealsa's per-channel volume
+  wired_volume: 60       # main volume while a wired output is on (mpv's own, 0-100)
+
+sources:             # discover-more-stations plugins (disabled by default)
+  radiobrowser:
+    enabled: false   # radio-browser.info — free internet-radio directory, no key
+  jamendo:
+    enabled: false   # Jamendo CC music — needs a free client_id (developer.jamendo.com)
+    client_id: ""
+
+station_sync:        # same stations on two SAFYDO boxes (Settings -> Sources)
+  enabled: false     # on ONE box only: the one that can reach the other
+  host: ""           # the other box: 192.168.2.50 or safydo-zero.local
+  favorites: false   # true: favorites too
+
+health:              # warnings in the web page's header and over MQTT (Settings -> System)
+  enabled: true
+  cpu_percent: 75    # average of the last minute
+  temperature_c: 70  # the Pi slows itself down from 80
+  ram_percent: 85
+  disk_free_gb: 2    # left on the main drive
+
+restream:            # sends what plays to Icecast or to players on the network (docs/restream.md)
+  enabled: false
+  server: direct     # direct (players connect to this box), internal (Icecast on this box) or external
+  port: 8010         # on this box, for direct and internal
+  mount: "/live"
+  format: auto       # auto = as the source comes; or mp3, opus, aac, he-aac, he-aac-v2, vorbis, flac
+  encode_format: mp3 # with auto: for what has no original (FM, live inputs, WAV)
+  bitrate: 192
+  name: ""           # empty = Safydo (hostname)
+  eq: false          # the equalizer for the listeners too (not on an original)
+  host: ""           # external: the Icecast server
+  host_port: 8000
+  username: source
+  tls: none          # none, verify, noverify
+  public: false      # listed in Icecast's public directory
+
+loudness:            # equal loudness between stations (Settings -> Streams)
+  enabled: false     # measures every station in the background, ~1 MB each, three times
+  target: balanced   # loud (-14 LUFS), balanced (-18) or even (-23)
+
+paths:
+  owner: ""          # account owning USB/network mounts; install.sh fills this in
+  install_dir: /opt/rpi-audio-player
+  config_dir: /opt/rpi-audio-player/config
+  usb_mount: /media/usb
+  state_dir: /var/lib/audio-player
+
+network:
+  ethernet_priority: false   # enable only with working USB Ethernet (see network_priority.sh)
+  # ON by default: on a fresh box with no known network this AP is the only way
+  # in without a serial cable. It only ever appears when there is no uplink AND
+  # a wireless adapter exists, after several consecutive checks, and it stands
+  # down by itself once a real uplink returns.
+  captive_portal_enabled: true
+
+performance:
+  target_ram_mb: 200
+  tmpfs_logs: true

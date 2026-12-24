@@ -1,0 +1,11 @@
+# Enabled by scripts/web_tls.sh while HTTPS is on.
+[Unit]
+Description=Daily check of the web page's HTTPS certificate
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1d
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

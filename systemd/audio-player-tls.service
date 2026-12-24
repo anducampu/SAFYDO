@@ -1,0 +1,10 @@
+[Unit]
+Description=Renew the web page's HTTPS certificate when needed
+Documentation=file:///opt/rpi-audio-player/docs/https.md
+ConditionPathExists=/etc/nginx/safydo-tls.conf
+
+[Service]
+Type=oneshot
+ExecStart=/opt/rpi-audio-player/scripts/web_tls.sh refresh
+Nice=10
+TimeoutStartSec=120

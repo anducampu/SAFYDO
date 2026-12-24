@@ -1,0 +1,13 @@
+[Unit]
+Description=Use the chosen Bluetooth adapter (onboard chip or USB dongle)
+Before=bluetooth.service
+ConditionPathExists=/opt/rpi-audio-player/config/player.yaml
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/opt/rpi-audio-player/scripts/bt_adapter.sh apply
+TimeoutStartSec=150
+
+[Install]
+WantedBy=multi-user.target
