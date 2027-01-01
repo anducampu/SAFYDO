@@ -1,0 +1,18 @@
+[Unit]
+Description=Install a SAFYDO update that was downloaded from Settings
+Documentation=file:///opt/rpi-audio-player/docs/update.md
+After=network-online.target
+Wants=network-online.target
+# Only with an update on its way. At boot: one that a power cut interrupted.
+ConditionPathExists=/var/lib/audio-player/update/pending.json
+
+[Service]
+Type=oneshot
+# From the new version's own folder: the one in /opt is replaced meanwhile.
+ExecStart=/bin/bash /var/lib/audio-player/update/new/scripts/self_update.sh
+Nice=5
+# apt and a rebuilt Bluetooth codec can take long; it is never cut off halfway.
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

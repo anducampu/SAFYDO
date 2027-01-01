@@ -1,0 +1,12 @@
+[Unit]
+Description=Prefer USB/Ethernet over WiFi when carrier is up
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/rpi-audio-player/scripts/network_priority.sh
+# No RemainAfterExit: an "active (exited)" unit is never started again, so the
+# 30 s timer ran the check once and never noticed a cable or dongle change.
+
+[Install]
+WantedBy=multi-user.target

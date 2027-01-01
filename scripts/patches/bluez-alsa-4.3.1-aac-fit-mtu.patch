@@ -1,0 +1,35 @@
+diff -ruN a/src/a2dp-aac.c b/src/a2dp-aac.c
+--- a/src/a2dp-aac.c
++++ b/src/a2dp-aac.c
+@@ -160,10 +160,30 @@
+ 	AACENC_ERROR err;
+ 
+ 	const a2dp_aac_t *configuration = &t->a2dp.configuration.aac;
+-	const unsigned int bitrate = A2DP_AAC_GET_BITRATE(*configuration);
++	unsigned int bitrate = A2DP_AAC_GET_BITRATE(*configuration);
+ 	const unsigned int channels = t_pcm->channels;
+ 	const unsigned int samplerate = t_pcm->sampling;
+ 
++	/* SAFYDO: one AAC-LC frame (1024 samples, LATM overhead included in the
++	 * fdk-aac bitrate) must fit one RTP packet within the peer's write MTU.
++	 * Many sinks cannot reassemble RFC 3016 fragments and play silence after
++	 * the first second (JBL Tune 720BT, MTU 679, at 320 kbps). Lower the
++	 * bitrate only when the frame would not fit, as Android does; the peak
++	 * bitrate below is set to the same value, so no frame exceeds it. */
++	if ((configuration->object_type == AAC_OBJECT_TYPE_MPEG2_LC ||
++				configuration->object_type == AAC_OBJECT_TYPE_MPEG4_LC) &&
++			t->mtu_write > RTP_HEADER_LEN + 64) {
++		const unsigned long long budget = t->mtu_write - RTP_HEADER_LEN - 1;
++		const unsigned long long cap = budget * 8 * samplerate / 1024;
++		if (cap < bitrate) {
++			info("AAC: bitrate %u bps does not fit write MTU %zu, using %llu bps",
++					bitrate, t->mtu_write, cap);
++			bitrate = cap;
++		}
++	}
++	info("AAC setup: %u Hz %u ch MTU %zu => %u bps",
++			samplerate, channels, t->mtu_write, bitrate);
++
+ 	/* create AAC encoder without the Meta Data module */
+ 	if ((err = aacEncOpen(&handle, 0x0F, channels)) != AACENC_OK) {
+ 		error("Couldn't open AAC encoder: %s", aacenc_strerror(err));

@@ -1,0 +1,17 @@
+[Unit]
+Description=SAFYDO FM transmitter (txengine on GPIO 4)
+# No [Install]: only the backend starts it, when the user switches FM TX on.
+ConditionPathExists=/usr/local/bin/txengine
+ConditionPathExists=/run/audio-player/fmtx_on
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/opt/rpi-audio-player/scripts/fmtx_run.sh
+Restart=on-failure
+RestartSec=2
+# txengine restores every register it touched on a signal (even SIGKILL), and
+# leaves GPIO 4 an input.
+KillSignal=SIGINT
+TimeoutStopSec=5

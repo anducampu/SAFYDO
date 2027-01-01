@@ -1,0 +1,29 @@
+[Unit]
+Description=Spotify Connect receiver (librespot)
+After=network-online.target avahi-daemon.service
+# Started and stopped by the backend (backend/services/cast.py), never enabled.
+
+[Service]
+Type=simple
+User=safydo-cast
+EnvironmentFile=/run/audio-player/cast/spotify.conf
+ExecStart=/usr/local/lib/safydo/librespot --backend pipe --device /run/audio-player/cast/spotify.pcm --format S16 --bitrate 320 --initial-volume 100 --device-type speaker --disable-audio-cache --disable-credential-cache --onevent /opt/rpi-audio-player/scripts/cast_event.sh --quiet
+ExecStopPost=/opt/rpi-audio-player/scripts/cast_event.sh gone spotify
+Restart=always
+RestartSec=2
+TimeoutStopSec=4
+# It listens on the network: nothing it doesn't need.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+MemoryMax=96M

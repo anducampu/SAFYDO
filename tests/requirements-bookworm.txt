@@ -1,0 +1,11 @@
+# What Raspberry Pi OS Bookworm ships (Python 3.11)
+fastapi==0.92.0
+starlette==0.25.0
+pydantic==1.10.4
+httpx==0.23.3
+uvicorn==0.17.6
+websockets==10.4
+pyyaml==6.0
+jeepney==0.8.0
+paho-mqtt==1.6.1
+pillow==9.4.0

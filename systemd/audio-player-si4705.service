@@ -1,0 +1,21 @@
+[Unit]
+Description=Hold the Si4705 FM tuner in reset on every clean stop or reboot
+# Before, so at shutdown this stops AFTER the backend: nothing is left to take
+# the chip out of reset again.
+Before=audio-player-backend.service
+# After the capture, so at shutdown this stops FIRST: the sample rate goes to 0
+# while the I2S clocks still run (AN332 0x0104), then the capture may stop.
+After=audio-player-si4705-capture.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/rpi-audio-player
+# Only on a box whose config.txt is set up for the Si4705: elsewhere GPIO 17
+# may belong to something else.
+ExecCondition=/bin/sh -c '[ "$(/opt/rpi-audio-player/scripts/radio_overlay.sh board)" = si4705 ]'
+ExecStart=/bin/true
+ExecStop=-/usr/bin/python3 -m backend.services.si4705 off
+
+[Install]
+WantedBy=multi-user.target

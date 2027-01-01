@@ -1,0 +1,19 @@
+[Unit]
+Description=Icecast on this box, for Safydo's own stream
+After=network-online.target
+# Started and stopped by the backend (backend/services/restream.py), never enabled.
+# Debian's own icecast2.service stays masked: it wants port 8000, the backend's.
+
+[Service]
+Type=simple
+User=icecast2
+Group=icecast
+RuntimeDirectory=safydo-icecast
+ExecStart=/usr/bin/icecast2 -c /run/audio-player/restream/icecast.xml
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=64M

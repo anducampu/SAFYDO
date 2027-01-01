@@ -1,0 +1,7 @@
+#!/bin/sh
+# SAFYDO: the HTTPS certificate names the box's address, so check it when that
+# may have changed. Does nothing (the unit's condition) while HTTPS is off.
+case "$2" in
+    up|dhcp4-change|hostname) systemctl start --no-block audio-player-tls.service ;;
+esac
+exit 0
